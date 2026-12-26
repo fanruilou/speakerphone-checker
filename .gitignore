@@ -1,0 +1,20 @@
+# 通话录音与音频样本
+*.wav
+*.mp3
+*.m4a
+*.ogg
+*.flac
+*.aac
+recordings/
+samples/
+
+# 本地校准与数据
+*.json.local
+data/
+
+# 系统与编辑器
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
