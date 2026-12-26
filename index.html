@@ -1,0 +1,710 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- 不许这个页面连任何网络：声音只留在你的浏览器里 -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<meta name="description" content="从通话声音里估算对方是不是开了免提。声音只在浏览器里处理，不上传。">
+<link rel="icon" href="data:,">
+<title>免提听诊器</title>
+<style>
+/* 布局：单栏仪表 —— 输入条 → 结论读数 → 时间曲线 → 指标表 → 校准 */
+:root{
+  --bg:#eef1f3; --panel:#fbfcfd; --ink:#16222b; --mute:#5b6b76; --line:#d5dde2;
+  --accent:#1f6f8b; --hand:#2e7d5b; --spk:#c2571a; --mid:#a07d10;
+  --hand-bg:#e3f1ea; --spk-bg:#f8e6db;
+  --sans:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;
+  --mono:ui-monospace,Menlo,Consolas,"DejaVu Sans Mono",monospace;
+}
+@media (prefers-color-scheme: dark){:root{
+  --bg:#0f161b; --panel:#162027; --ink:#e3eaee; --mute:#93a3ad; --line:#2a3842;
+  --accent:#5fb3d0; --hand:#5cc795; --spk:#f08a4b; --mid:#d8b44a;
+  --hand-bg:#163126; --spk-bg:#3a2216; color-scheme:dark}}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.6;padding:28px 16px 48px}
+.wrap{max-width:900px;margin:0 auto;display:flex;flex-direction:column;gap:20px}
+header h1{font-size:28px;margin:0;font-weight:700;letter-spacing:.02em;text-wrap:balance}
+header p{margin:4px 0 0;color:var(--mute);max-width:62ch}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:18px}
+.label{font-size:12px;letter-spacing:.08em;color:var(--mute);font-weight:500}
+.inputs{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+button,.filebtn{font:inherit;font-size:14px;border:1px solid var(--line);background:var(--bg);color:var(--ink);
+  padding:8px 14px;border-radius:7px;cursor:pointer;display:inline-flex;gap:6px;align-items:center}
+button:hover,.filebtn:hover{border-color:var(--accent)}
+button:focus-visible,.filebtn:focus-within{outline:2px solid var(--accent);outline-offset:2px}
+button.primary,.filebtn.primary{background:var(--accent);border-color:var(--accent);color:var(--panel);font-weight:500}
+button.rec{background:var(--spk);border-color:var(--spk);color:var(--panel)}
+button:disabled{opacity:.45;cursor:default}
+.filebtn input{position:absolute;opacity:0;width:1px;height:1px}
+.recbox{border:1px solid var(--line);border-radius:9px;padding:10px 12px}
+.recbox .btns{display:flex;flex-wrap:wrap;gap:10px}
+.law{margin:8px 0 0;font-size:13.5px;line-height:1.5} .law strong{color:var(--spk)}
+.dot{width:8px;height:8px;border-radius:50%;background:currentColor;display:inline-block}
+.rec .dot{animation:blink 1s infinite}
+@keyframes blink{50%{opacity:.2}}
+@media (prefers-reduced-motion:reduce){.rec .dot{animation:none}}
+.status{color:var(--mute);font-size:13px;flex-basis:100%;min-height:1.2em}
+.status.err{color:var(--spk)}
+.progress{height:4px;background:var(--line);border-radius:2px;overflow:hidden;flex-basis:100%}
+.progress i{display:block;height:100%;width:0;background:var(--accent)}
+
+.verdict{display:grid;grid-template-columns:auto 1fr;gap:20px;align-items:center}
+.readout{font-family:var(--mono);font-size:56px;font-weight:600;line-height:1;font-variant-numeric:tabular-nums}
+.readout small{font-size:22px;color:var(--mute);font-weight:400}
+.pill{display:inline-block;padding:3px 12px;border-radius:99px;font-weight:700;font-size:16px}
+.pill.hand{background:var(--hand-bg);color:var(--hand)} .pill.spk{background:var(--spk-bg);color:var(--spk)}
+.pill.mid{background:var(--line);color:var(--ink)}
+.vtext{min-width:0} .vtext p{margin:6px 0 0;color:var(--mute);font-size:14px}
+.src{font-size:13px;color:var(--mute)}
+.vtext p.scale{font-size:13px}
+@media (max-width:520px){.verdict{grid-template-columns:1fr}.readout{font-size:44px}}
+
+.chartbox{position:relative}
+canvas{width:100%;height:220px;display:block}
+.legend{display:flex;gap:16px;flex-wrap:wrap;font-size:12px;color:var(--mute);margin-top:6px}
+.legend span::before{content:"";display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px;background:var(--c)}
+
+.tablewrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:14px}
+th,td{text-align:left;padding:9px 8px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:12px;color:var(--mute);font-weight:500;letter-spacing:.05em}
+td.num{font-family:var(--mono);font-variant-numeric:tabular-nums;white-space:nowrap}
+td .seg{display:block} td .seg.h{color:var(--hand)} td .seg.s{color:var(--spk)}
+td .off{color:var(--mute);font-size:12.5px}
+td .hint{display:block;color:var(--mute);font-size:12.5px}
+.bar{width:110px;height:8px;border-radius:4px;background:linear-gradient(90deg,var(--hand),var(--mid),var(--spk));position:relative;margin-top:7px}
+.bar i{position:absolute;top:-4px;width:3px;height:16px;background:var(--ink);border-radius:1px;transform:translateX(-50%)}
+.bar i.h{background:var(--hand);outline:1px solid var(--panel)} .bar i.s{background:var(--spk);outline:1px solid var(--panel)}
+
+@media (max-width:640px){                /* 手机上一项一块，不用左右滑 */
+  thead{display:none} table,tbody{display:block}
+  tr{display:grid;grid-template-columns:1fr 1fr;gap:3px 12px;padding:12px 0;border-bottom:1px solid var(--line)} tr:last-child{border:0}
+  td{border:0;padding:0} td:first-child,td:last-child{grid-column:1/-1} td:nth-child(2){grid-row:2/4}
+  td:nth-child(3)::before{content:"手持参考 "} td:nth-child(4)::before{content:"免提参考 "} td:nth-child(3)::before,td:nth-child(4)::before{color:var(--mute);font-family:var(--sans)}
+  .bar{width:100%;margin:8px 0 6px}
+}
+.calib{display:flex;flex-direction:column;gap:10px}
+.calib .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center}
+.calib p{margin:0;color:var(--mute);font-size:14px;max-width:68ch}
+.calib p.calmsg{color:var(--ink)} .calib p.warn{color:var(--spk)} .calib p.good{color:var(--hand)}
+.tag{font-family:var(--mono);font-size:12px;padding:2px 8px;border-radius:5px;background:var(--bg);border:1px solid var(--line)}
+.notes{color:var(--mute);font-size:13.5px}
+.notes ul{margin:6px 0 0;padding-left:1.2em}
+.notes li{margin:3px 0}
+h2{font-size:16px;margin:0 0 10px;font-weight:700}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <h1>免提听诊器</h1>
+    <p>从通话声音里估算对方是不是开了免提。依据是房间回声、背景噪声、低频多少和音量起伏。给出的是倾向指数，不是概率，也不是定论。</p>
+  </header>
+
+  <section class="panel" aria-label="选择声音来源">
+    <div class="inputs">
+      <label class="filebtn primary">上传录音<input type="file" id="file" accept="audio/*,video/*,.m4a,.amr,.aac,.wav,.mp3,.ogg,.webm"></label>
+      <div class="recbox">
+        <div class="btns">
+          <button id="liveTab" type="button" aria-describedby="law"><span class="dot"></span>边录边分析：电脑声音</button>
+          <button id="liveMic" type="button" aria-describedby="law"><span class="dot"></span>边录边分析：麦克风</button>
+          <button id="stop" type="button" hidden>停止</button>
+          <button id="saveRec" type="button" hidden>保存刚才的录音</button>
+        </div>
+        <p class="law" id="law"><strong>点了就开始录音。</strong>录音前请先确认当地法律允许，有些地方要求通话双方都同意。</p>
+      </div>
+      <div class="progress" id="prog" hidden><i></i></div>
+      <div class="status" id="status">现在显示的是示例：一段合成语音，前 12 秒模拟手持，后 12 秒模拟免提。</div>
+    </div>
+  </section>
+
+  <section class="panel verdict" aria-live="polite">
+    <div class="readout" id="readout">--<small>/100</small></div>
+    <div class="vtext">
+      <div class="label">免提倾向指数</div>
+      <div style="margin-top:4px"><span class="pill mid" id="pill">等待声音</span></div>
+      <p class="scale">0 最像手持，100 最像免提。这不是概率：70 不等于有七成可能。</p>
+      <p id="vnote"></p>
+      <div class="src" id="src"></div>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>随时间变化</h2>
+    <div class="chartbox"><canvas id="chart" role="img" aria-label="免提倾向指数随时间变化的曲线"></canvas></div>
+    <div class="legend">
+      <span style="--c:var(--accent)">每 4 秒窗口的倾向指数</span>
+      <span style="--c:var(--line)">有人说话的时段</span>
+      <span>60 以上偏免提，40 以下偏手持</span>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>判断依据</h2>
+    <div class="tablewrap"><table>
+      <thead><tr><th>指标</th><th>本次</th><th>手持参考</th><th>免提参考</th><th>倾向</th></tr></thead>
+      <tbody id="ftable"></tbody>
+    </table></div>
+  </section>
+
+  <section class="panel calib">
+    <h2>用你自己的录音校准</h2>
+    <p>默认参考值是估出来的。不同手机、网络和通话软件差别很大。最好先录两段已知情况的通话：一段对方手持，一段对方开免提，各有 10 秒以上的说话声，分别标记。之后的判断会以这两段为准，所以最好就录你要判断的那个人。</p>
+    <p>两段太接近，或者方向反了（多半是标反了），校准不会生效，下面会写明原因。</p>
+    <div class="row">
+      <button id="markHand" type="button" disabled>把当前录音标为「手持」</button>
+      <button id="markSpk" type="button" disabled>把当前录音标为「免提」</button>
+      <button id="swapCal" type="button" hidden>标反了，对调两段</button>
+      <button id="resetCal" type="button">清除校准</button>
+    </div>
+    <p id="markHint"></p>
+    <div class="row" id="calState"></div>
+    <p class="calmsg" id="calMsg" role="status"></p>
+  </section>
+
+  <section class="notes">
+    <h2>使用须知</h2>
+    <ul>
+      <li>最理想的是只含对方声音的录音。手机通话录音通常把双方混在一起，你自己说话的部分会拉向「手持」。</li>
+      <li>电脑上的网络通话（微信、Zoom、Teams 等）可用「电脑声音」：在弹窗里选择通话所在的标签页或整个屏幕，并勾选共享音频。这样只抓到对方的声音，最准确。</li>
+      <li>「麦克风」模式适合把手机放在电脑旁、开外放来听。但外放本身会带来你这边的房间回声，结果会偏高，建议先用它录一段已知手持的通话来校准。</li>
+      <li>通话软件的降噪和回声消除会抹掉不少线索。安静房间里用好设备开的免提，可能很难分辨。</li>
+      <li>倾向指数是四项指标各自打分，再按固定的分量平均出来的，没有用真实通话验证过准确率，所以不能当成“有百分之几的可能”。</li>
+      <li>所有处理都在你的浏览器里完成，声音不会上传。</li>
+    </ul>
+  </section>
+</div>
+
+<script>
+/* ===== 免提检测分析器（流式） ===== */
+const SPK = (() => {
+  function fft(re, im) {
+    const n = re.length;
+    for (let i = 1, j = 0; i < n; i++) {
+      let bit = n >> 1;
+      for (; j & bit; bit >>= 1) j ^= bit;
+      j ^= bit;
+      if (i < j) { let t = re[i]; re[i] = re[j]; re[j] = t; t = im[i]; im[i] = im[j]; im[j] = t; }
+    }
+    for (let len = 2; len <= n; len <<= 1) {
+      const ang = -2 * Math.PI / len, wr = Math.cos(ang), wi = Math.sin(ang);
+      for (let i = 0; i < n; i += len) {
+        let cr = 1, ci = 0;
+        for (let k = 0; k < len / 2; k++) {
+          const a = i + k, b = a + len / 2;
+          const xr = re[b] * cr - im[b] * ci, xi = re[b] * ci + im[b] * cr;
+          re[b] = re[a] - xr; im[b] = im[a] - xi; re[a] += xr; im[a] += xi;
+          const nr = cr * wr - ci * wi; ci = cr * wi + ci * wr; cr = nr;
+        }
+      }
+    }
+  }
+  const median = a => { if (!a.length) return NaN; const s = a.slice().sort((x, y) => x - y); const m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
+  const pct = (a, p) => { if (!a.length) return NaN; const s = a.slice().sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p * s.length))]; };
+  const std = a => { if (a.length < 2) return NaN; const m = a.reduce((x, y) => x + y, 0) / a.length; return Math.sqrt(a.reduce((x, y) => x + (y - m) ** 2, 0) / (a.length - 1)); };
+  // 默认参考值（没校准时用），是估出来的
+  const DEFAULT_MODEL = {
+    decay: { hand: 300, spk: 130, w: 0.45 },  // 尾音衰减速度 dB/s
+    snr:   { hand: 34,  spk: 16,  w: 0.25 },  // 人声比背景噪声高多少 dB
+    low:   { hand: -4,  spk: -15, w: 0.20 },  // 低频(100–400Hz)相对中频 dB
+    vary:  { hand: 3,   spk: 5,   w: 0.10 },  // 音量起伏 dB。最弱的一项：真人说话本来就忽大忽小，手持、免提都常在 4 上下
+  };
+  const KEYS = Object.keys(DEFAULT_MODEL);
+  // 从手持换成免提，每一项该往哪边变。方向是声学上定死的，不由样本决定：
+  // 样本反过来，说明标反了或者那段录音不典型，不能让判断跟着悄悄翻过来
+  const DIR = { decay: -1, snr: -1, low: -1, vary: 1 };
+  // 同一种情况录两次，本来就会差这么多。两段样本的差距不到这个数，这一项就不算分得开
+  const MIN_GAP = { decay: 30, snr: 5, low: 5, vary: 2 };
+
+  // 单项倾向：0 像手持，1 像免提。两边参考值离得越近，坡度越缓，不会差一点点就从 0 跳到 1
+  function featureScore(k, x, model) {
+    const m = model[k];
+    if (!m.w || !Number.isFinite(x)) return NaN;
+    const gap = DIR[k] * (m.spk - m.hand), scale = Math.max(gap, 2 * MIN_GAP[k]) / 5;
+    return 1 / (1 + Math.exp(-DIR[k] * (x - (m.hand + m.spk) / 2) / scale));
+  }
+
+  // 各项加权平均，得到倾向指数（0–1，显示时乘 100）。它不是概率。能用的项不到一半分量时不出结果
+  function combine(f, model) {
+    let s = 0, w = 0, all = 0;
+    for (const k of KEYS) {
+      all += model[k].w;
+      const v = featureScore(k, f[k], model);
+      if (Number.isFinite(v)) { s += v * model[k].w; w += model[k].w; }
+    }
+    return w > all / 2 ? s / w : NaN;
+  }
+
+  class Analyzer {
+    constructor(sr, opts = {}) {
+      this.sr = sr;
+      this.N = 2 ** Math.round(Math.log2(0.032 * sr));
+      this.hop = this.N / 2;
+      this.hopSec = this.hop / sr;
+      this.win = new Float32Array(this.N).map((_, i) => 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (this.N - 1)));
+      this.buf = new Float32Array(this.N); this.fill = 0;
+      this.re = new Float64Array(this.N); this.im = new Float64Array(this.N);
+      const bin = f => Math.round(f / sr * this.N);
+      this.bLow = [Math.max(1, bin(100)), bin(400)];
+      this.bMid = [bin(400), Math.min(this.N / 2, bin(3400))];
+      this.frames = []; this.nf = null; this.frameIdx = 0;
+      this.winLen = opts.winLen || 4; this.step = opts.step || 1;
+      this.nextWin = this.winLen; this.windows = [];
+      this.slopeM = Math.max(2, Math.round(0.048 / this.hopSec));
+      this.model = opts.model || DEFAULT_MODEL;
+      this.onWindow = opts.onWindow || null;
+      this.speechSec = 0; this.totalSec = 0;
+    }
+    get time() { return this.frameIdx * this.hopSec; }
+    push(x) {
+      let i = 0;
+      while (i < x.length) {
+        const n = Math.min(this.N - this.fill, x.length - i);
+        this.buf.set(x.subarray(i, i + n), this.fill);
+        this.fill += n; i += n;
+        if (this.fill === this.N) {
+          this._frame();
+          this.buf.copyWithin(0, this.hop);
+          this.fill = this.N - this.hop;
+        }
+      }
+    }
+    _frame() {
+      const N = this.N, re = this.re, im = this.im;
+      let e = 0;
+      for (let i = 0; i < N; i++) { const v = this.buf[i]; e += v * v; re[i] = v * this.win[i]; im[i] = 0; }
+      const db = 10 * Math.log10(e / N + 1e-12);
+      fft(re, im);
+      let low = 0, mid = 0;
+      for (let k = this.bLow[0]; k < this.bLow[1]; k++) low += re[k] * re[k] + im[k] * im[k];
+      for (let k = this.bMid[0]; k < this.bMid[1]; k++) mid += re[k] * re[k] + im[k] * im[k];
+      // 噪声底：快降慢升
+      if (this.nf === null) this.nf = db;
+      else if (db < this.nf) this.nf = 0.8 * this.nf + 0.2 * db;
+      else this.nf += 1.0 * this.hopSec; // 每秒最多升 1 dB
+      const nf = this.nf;
+      const speech = db > nf + 9 && db > -65;
+      const t = this.time;
+      const fr = { t, db, nf, speech, low, mid, slope: NaN };
+      const L = this.frames.length;
+      if (L >= this.slopeM) {
+        const p = this.frames[L - this.slopeM];
+        if (p.speech && p.db >= p.nf + 15) fr.slope = (p.db - db) / (this.slopeM * this.hopSec);
+      }
+      this.frames.push(fr);
+      this.frameIdx++;
+      this.totalSec += this.hopSec; if (speech) this.speechSec += this.hopSec;
+      if (this.frames.length > Math.ceil((this.winLen + 2) / this.hopSec)) this.frames.splice(0, this.frames.length - Math.ceil((this.winLen + 2) / this.hopSec));
+      if (t >= this.nextWin) { this._window(t - this.winLen, t); this.nextWin += this.step; }
+    }
+    _features(a, b) {
+      const fs = this.frames.filter(f => f.t > a && f.t <= b);
+      const sp = fs.filter(f => f.speech);
+      const speechSec = sp.length * this.hopSec;
+      if (speechSec < 0.8) return { speechSec, enough: false };
+      const slopes = fs.map(f => f.slope).filter(isFinite);
+      const decay = slopes.length >= 6 ? pct(slopes, 0.9) : NaN;
+      const snr = median(sp.map(f => f.db)) - median(fs.map(f => f.nf));
+      let lo = 0, mi = 0; for (const f of sp) { lo += f.low; mi += f.mid; }
+      const low = 10 * Math.log10((lo + 1e-12) / (mi + 1e-12));
+      const blk = Math.round(0.5 / this.hopSec), peaks = [];
+      for (let i = 0; i < fs.length; i += blk) {
+        const g = fs.slice(i, i + blk).filter(f => f.speech);
+        if (g.length >= 3) peaks.push(Math.max(...g.map(f => f.db)));
+      }
+      const vary = peaks.length >= 3 ? std(peaks) : NaN;
+      return { speechSec, enough: true, decay, snr, low, vary };
+    }
+    _window(a, b) {
+      const f = this._features(a, b);
+      const w = { t: b, ...f, score: f.enough ? combine(f, this.model) : NaN };
+      this.windows.push(w);
+      if (this.onWindow) this.onWindow(w);
+    }
+    finish() {
+      // 录音短于一个窗口时，用全部内容算一次
+      if (!this.windows.length && this.frames.length) this._window(-1, this.time);
+      return this.summary();
+    }
+    summary() {
+      const ok = this.windows.filter(w => Number.isFinite(w.score));
+      const sum = ws => {
+        const feats = {}, sub = {};
+        for (const k of KEYS) { feats[k] = median(ws.map(w => w[k]).filter(Number.isFinite)); sub[k] = featureScore(k, feats[k], this.model); }
+        return { feats, sub, score: median(ws.map(w => w.score)) };
+      };
+      const hi = ok.filter(w => w.score >= 0.6), lo = ok.filter(w => w.score <= 0.4), part = ws => ws.length / (ok.length || 1);
+      // 偏手持、偏免提的时段都占到四分之一以上，才算中途有变化
+      const mixed = part(hi) >= 0.25 && part(lo) >= 0.25;
+      return { ...sum(ok), mixed, hi: sum(hi), lo: sum(lo), hiShare: part(hi), nWin: ok.length, speechSec: this.speechSec, totalSec: this.totalSec };
+    }
+    rescore(model) {                 // 换了参考值：用量好的指标重新打分，不用把录音再过一遍
+      this.model = model;
+      for (const w of this.windows) w.score = w.enough ? combine(w, model) : NaN;
+      return this.summary();
+    }
+  }
+
+  // 用你标记的样本换掉默认参考值。返回 { model, state, off }
+  //   state：none 没校准｜one 只有一段｜ok 生效｜close 太接近，没生效｜reversed 方向反了，没生效
+  //   off：不参与判断的项和原因（close 太接近｜reversed 方向反了｜missing 没测出来）
+  function calibrate(hand, spk) {
+    const m = JSON.parse(JSON.stringify(DEFAULT_MODEL)), off = {};
+    if (!hand && !spk) return { model: m, state: 'none', off };
+    const has = (s, k) => !!s && Number.isFinite(s[k]);
+    const shift = { decay: 0.55, snr: -12, low: -8, vary: 2 };   // 只有一段样本时，另一边按这个差距推（尾音是按倍数）
+    for (const k of KEYS) {
+      if (hand && spk) {
+        if (!has(hand, k) || !has(spk, k)) { off[k] = 'missing'; continue; }
+        m[k].hand = hand[k]; m[k].spk = spk[k];
+      } else if (has(hand, k)) {
+        m[k].hand = hand[k]; m[k].spk = k === 'decay' ? hand[k] * shift[k] : hand[k] + shift[k];
+      } else if (has(spk, k)) {
+        m[k].spk = spk[k]; m[k].hand = k === 'decay' ? spk[k] / shift[k] : spk[k] - shift[k];
+      }
+      const gap = DIR[k] * (m[k].spk - m[k].hand);
+      if (gap <= -MIN_GAP[k]) off[k] = 'reversed'; else if (gap < MIN_GAP[k] - 1e-9) off[k] = 'close';
+    }
+    const weight = f => KEYS.filter(f).reduce((a, k) => a + DEFAULT_MODEL[k].w, 0);
+    const bad = weight(k => off[k] === 'reversed') >= 0.5 ? 'reversed' : weight(k => !off[k]) < 0.5 ? 'close' : '';
+    if (bad) return { model: JSON.parse(JSON.stringify(DEFAULT_MODEL)), state: bad, off };   // 整个不采用，退回默认参考值
+    for (const k of Object.keys(off)) m[k].w = 0;
+    return { model: m, state: hand && spk ? 'ok' : 'one', off };
+  }
+
+  // 合成示例：前半手持（干、近讲、安静），后半免提（混响、薄、噪声大、起伏）
+  function synthDemo(sr = 16000, dur = 24) {
+    let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const n = sr * dur, dry = new Float32Array(n);
+    const half = n / 2;
+    let t = 0.3;
+    while (t < dur - 0.5) {
+      const syls = 3 + Math.floor(rnd() * 5);
+      for (let s = 0; s < syls && t < dur - 0.5; s++) {
+        const len = 0.12 + rnd() * 0.15, f0 = 110 + rnd() * 70;
+        const F = [400 + rnd() * 500, 1100 + rnd() * 900, 2300 + rnd() * 600];
+        const i0 = Math.floor(t * sr), i1 = Math.min(n, Math.floor((t + len) * sr));
+        const handset = i0 < half;
+        const amp = 0.25 * (0.6 + rnd() * 0.5);
+        for (let i = i0; i < i1; i++) {
+          const u = (i - i0) / (i1 - i0);
+          const env = Math.min(1, u / 0.1) * Math.pow(Math.max(0, 1 - u), 0.6);
+          const tt = i / sr; let v = 0;
+          for (let h = 1; h * f0 < 3800; h++) {
+            const f = h * f0;
+            let g = 0; for (const fc of F) g += 1 / (1 + ((f - fc) / 150) ** 2);
+            g += handset ? 1.6 / (1 + (f / 250) ** 2) : 0.15 / (1 + (f / 250) ** 2);
+            v += g * Math.sin(2 * Math.PI * f * tt + h);
+          }
+          dry[i] = amp * env * v * 0.3;
+        }
+        t += len + 0.04 + rnd() * 0.14;
+      }
+      t += 0.35 + rnd() * 0.5;
+    }
+    const out = new Float32Array(n);
+    // 稀疏混响冲激响应 RT60≈0.55s
+    const taps = []; for (let k = 0; k < 500; k++) { const d = 0.004 + rnd() * 0.5; taps.push([Math.floor(d * sr), (rnd() * 2 - 1) * 0.16 * Math.pow(10, -3 * d / 0.55)]); }
+    for (let i = 0; i < n; i++) {
+      if (i < half) { out[i] = dry[i] + (rnd() * 2 - 1) * 0.0015; continue; }
+      let v = dry[i] * 0.45;
+      for (const [d, g] of taps) if (i - d >= half) v += dry[i - d] * g;
+      const drift = Math.pow(10, (4 * Math.sin(2 * Math.PI * 0.35 * i / sr)) / 20);
+      out[i] = v * drift + (rnd() * 2 - 1) * 0.008;
+    }
+    return { samples: out, sr };
+  }
+
+  return { Analyzer, calibrate, combine, synthDemo };
+})();
+</script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const NAMES = {
+    decay: { name: '尾音消失速度', unit: 'dB/秒', hint: '字说完后声音掉下去有多快。回声多的房间里会拖尾，掉得慢。', fmt: v => v.toFixed(0) },
+    snr:   { name: '人声高出背景', unit: 'dB', hint: '离嘴越远，背景噪声相对越明显。', fmt: v => v.toFixed(1) },
+    low:   { name: '低频厚度', unit: 'dB', hint: '100–400Hz 相对 400–3400Hz。贴着嘴说话低音更足。', fmt: v => v.toFixed(1) },
+    vary:  { name: '音量起伏', unit: 'dB', hint: '每半秒峰值的波动。对方走动或转头时变大。', fmt: v => v.toFixed(1) },
+  };
+  const MIN_SPEECH = 10;                 // 说话声不到 10 秒的录音，指标还不稳，不拿来校准
+  const st = { windows: [], summary: null, duration: 0, live: false, label: '' };
+  // 没测出来的项存进浏览器会变成 null，读回来要当“没有”，不能当成 0
+  const tidy = s => {
+    if (!s || typeof s !== 'object') return null;
+    const o = {}; for (const k of [...Object.keys(NAMES), 'speechSec']) o[k] = Number.isFinite(s[k]) ? s[k] : NaN;
+    return Object.keys(NAMES).some(k => Number.isFinite(o[k])) ? o : null;
+  };
+  let cal = { hand: null, spk: null }, setup;
+  try { const s = JSON.parse(localStorage.getItem('spk-cal')); if (s) cal = { hand: tidy(s.hand), spk: tidy(s.spk) }; } catch (e) {}
+  const useCal = () => { setup = SPK.calibrate(cal.hand, cal.spk); };      // setup.model 是现在真正在用的参考值
+  const saveCal = () => { try { localStorage.setItem('spk-cal', JSON.stringify(cal)); } catch (e) {} };
+  useCal();
+
+  function setStatus(msg, err) { const el = $('status'); el.textContent = msg; el.classList.toggle('err', !!err); }
+
+  // ---------- 渲染 ----------
+  function css(v) { return getComputedStyle(document.documentElement).getPropertyValue(v).trim(); }
+  function drawChart() {
+    const cv = $('chart'), dpr = window.devicePixelRatio || 1;
+    const W = cv.clientWidth, H = cv.clientHeight;
+    cv.width = W * dpr; cv.height = H * dpr;
+    const g = cv.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, W, H);
+    const L = 34, R = 18, T = 8, B = 28, pw = W - L - R, ph = H - T - B;
+    const dur = Math.max(st.duration, 30);
+    const X = t => L + pw * t / dur, Y = s => T + ph * (1 - s);
+    g.font = '11px ' + css('--mono'); g.textBaseline = 'middle';
+    // 区带
+    g.fillStyle = css('--spk-bg'); g.fillRect(L, Y(1), pw, Y(0.6) - Y(1));
+    g.fillStyle = css('--hand-bg'); g.fillRect(L, Y(0.4), pw, Y(0) - Y(0.4));
+    g.strokeStyle = css('--line'); g.lineWidth = 1; g.fillStyle = css('--mute');
+    for (const s of [0, .2, .4, .6, .8, 1]) {
+      g.beginPath(); g.moveTo(L, Y(s) + .5); g.lineTo(L + pw, Y(s) + .5); g.globalAlpha = .6; g.stroke(); g.globalAlpha = 1;
+      g.textAlign = 'right'; g.fillText(Math.round(s * 100), L - 6, Y(s));
+    }
+    // 时间刻度
+    const steps = [5, 10, 15, 30, 60, 120, 300, 600, 900, 1800];
+    const stepT = steps.find(s => dur / s <= 8) || 3600;
+    g.textAlign = 'center'; g.textBaseline = 'top';
+    for (let t = 0; t <= dur + 1e-6; t += stepT) {
+      const m = Math.floor(t / 60), s = Math.round(t % 60);
+      g.fillText(m + ':' + String(s).padStart(2, '0'), X(t), T + ph + 8);
+    }
+    // 说话时段条
+    g.fillStyle = css('--line');
+    for (const w of st.windows) if (w.speechSec > 0.8) g.fillRect(X(w.t - 1), T + ph + 2, Math.max(1, X(1) - X(0)), 4);
+    // 曲线（分段，跳过无效）
+    const acc = css('--accent');
+    let seg = [];
+    const flush = () => {
+      if (!seg.length) return;
+      g.beginPath(); g.moveTo(X(seg[0].t), Y(0));
+      seg.forEach(p => g.lineTo(X(p.t), Y(p.score))); g.lineTo(X(seg[seg.length - 1].t), Y(0)); g.closePath();
+      g.globalAlpha = .14; g.fillStyle = acc; g.fill(); g.globalAlpha = 1;
+      g.beginPath(); seg.forEach((p, i) => i ? g.lineTo(X(p.t), Y(p.score)) : g.moveTo(X(p.t), Y(p.score)));
+      g.strokeStyle = acc; g.lineWidth = 2; g.lineJoin = 'round'; g.stroke();
+      if (seg.length === 1) { g.beginPath(); g.arc(X(seg[0].t), Y(seg[0].score), 3, 0, 7); g.fillStyle = acc; g.fill(); }
+      seg = [];
+    };
+    for (const w of st.windows) { if (isFinite(w.score)) seg.push(w); else flush(); }
+    flush();
+    const last = [...st.windows].reverse().find(w => isFinite(w.score));
+    if (last) { g.beginPath(); g.arc(X(last.t), Y(last.score), 4, 0, 7); g.fillStyle = acc; g.fill(); g.strokeStyle = css('--panel'); g.lineWidth = 2; g.stroke(); }
+    if (!st.windows.length) { g.fillStyle = css('--mute'); g.textAlign = 'center'; g.textBaseline = 'middle'; g.font = '13px ' + css('--sans'); g.fillText('还没有数据', L + pw / 2, T + ph / 2); }
+  }
+
+  function renderVerdict() {
+    const s = st.summary;
+    const pill = $('pill'), ro = $('readout'), note = $('vnote');
+    if (!s || !isFinite(s.score)) {
+      ro.innerHTML = '--<small>/100</small>'; pill.className = 'pill mid';
+      pill.textContent = st.live ? '正在听…' : '有效语音太少';
+      note.textContent = st.live ? '需要累计约 4 秒以上的说话声才会出结果。' : (s ? '这段录音里能识别的说话声不足 1 秒，换一段更长或更清晰的录音试试。' : '');
+      return;
+    }
+    let shown = s.score;
+    if (st.live) { const r = st.windows.filter(w => isFinite(w.score)).slice(-5); shown = r.reduce((a, w) => a + w.score, 0) / r.length; }
+    const mixed = !st.live && s.mixed, n = v => Math.round(v * 100);
+    ro.innerHTML = (mixed ? n(s.lo.score) + '~' + n(s.hi.score) : n(shown)) + '<small>/100</small>';
+    if (mixed) { pill.className = 'pill mid'; pill.textContent = '中途有变化'; }
+    else if (shown >= 0.6) { pill.className = 'pill spk'; pill.textContent = '偏向免提'; }
+    else if (shown <= 0.4) { pill.className = 'pill hand'; pill.textContent = '偏向手持'; }
+    else { pill.className = 'pill mid'; pill.textContent = '不好判断'; }
+    const parts = [];
+    if (st.live) parts.push('读数取最近 5 秒左右的平均。');
+    if (mixed) parts.push(`约 ${Math.round(s.hiShare * 10)} 成的时段偏免提，对方可能中途切换过，看下面的曲线。`);
+    parts.push(`分析了 ${fmtT(s.speechSec)}的说话声（共 ${fmtT(s.totalSec)}）。`);
+    parts.push({ ok: '按你标记的两段录音判断。', one: '按你标记的一段录音判断。', none: '还没校准，参考值是默认估计。' }[setup.state] || '校准没有生效，参考值是默认估计。');
+    note.textContent = parts.join('');
+  }
+  const fmtT = t => t >= 60 ? Math.floor(t / 60) + ' 分 ' + Math.round(t % 60) + ' 秒' : t.toFixed(1) + ' 秒';
+
+  const WHY = { close: '两段差不多', reversed: '方向反了', missing: '有一段没测出来' };
+  // 例如“低频厚度、音量起伏两段差不多，尾音消失速度方向反了”
+  const offText = kinds => kinds.map(w => [w, Object.keys(setup.off).filter(k => setup.off[k] === w)]).filter(([, ks]) => ks.length)
+    .map(([w, ks]) => ks.map(k => NAMES[k].name).join('、') + WHY[w]).join('，');
+  function renderTable() {
+    const s = st.summary, m = setup.model, tb = $('ftable'); tb.innerHTML = '';
+    // 中途有变化时，把偏手持和偏免提的时段分开列，混在一起的中间值没有意义
+    const segs = !s ? [] : !st.live && s.mixed ? [['手持段 ', 'h', s.lo], ['免提段 ', 's', s.hi]] : [['', '', s]];
+    for (const k of Object.keys(NAMES)) {
+      const n = NAMES[k], got = segs.filter(g => Number.isFinite(g[2].feats[k]));
+      const tr = document.createElement('tr');
+      tr.innerHTML = `<td><strong></strong><span class="hint"></span></td>
+        <td class="num">${got.map(g => `<span class="seg ${g[1]}">${g[0]}${n.fmt(g[2].feats[k])} ${n.unit}</span>`).join('') || '—'}</td>
+        <td class="num">${n.fmt(m[k].hand)}</td><td class="num">${n.fmt(m[k].spk)}</td>
+        <td>${m[k].w ? `<div class="bar">${got.map(g => `<i class="${g[1]}" style="left:${(g[2].sub[k] * 100).toFixed(1)}%"></i>`).join('')}</div>` : `<span class="off">不参与：${WHY[setup.off[k]]}</span>`}</td>`;
+      tr.querySelector('strong').textContent = n.name; tr.querySelector('.hint').textContent = n.hint;
+      tb.appendChild(tr);
+    }
+  }
+
+  function renderCal() {
+    const box = $('calState'), s = st.summary, sec = c => Number.isFinite(c.speechSec) ? `（说话声 ${fmtT(c.speechSec)}）` : '';
+    box.innerHTML = '';
+    for (const [k, name] of [['hand', '手持'], ['spk', '免提']]) {
+      const t = document.createElement('span'); t.className = 'tag';
+      t.textContent = cal[k] ? `已有${name}样本${sec(cal[k])}` : `无${name}样本`; box.appendChild(t);
+    }
+    // 现在这段能不能拿来校准
+    const why = !s || !Number.isFinite(s.score) ? '先上传或录一段，才能标记。'
+      : st.isDemo ? '示例不能拿来校准，先上传或录一段。'
+      : st.live ? '停止以后才能标记。'
+      : s.speechSec < MIN_SPEECH ? `这段的说话声只有 ${fmtT(s.speechSec)}，至少要 ${MIN_SPEECH} 秒才能拿来校准。`
+      : s.mixed ? '这段中途有变化，不能拿来校准。请用从头到尾都一样的录音。' : '';
+    $('markHand').disabled = $('markSpk').disabled = !!why; $('markHint').textContent = why;
+    // 校准有没有生效，没生效是为什么
+    const off = offText(['close', 'reversed', 'missing']);
+    const byDefault = setup.state === 'one' ? SPK.combine(cal.hand || cal.spk, SPK.calibrate().model) : NaN;
+    const odd = cal.hand ? byDefault >= 0.6 : byDefault <= 0.4;       // 只标了一段，而默认参考值觉得它像另一边：提醒一句
+    const [cls, text] = {
+      none: ['', '还没校准，现在用的是默认参考值。'],
+      one: [odd ? 'warn' : '', odd ? `按默认参考值看，这段“${cal.hand ? '手持' : '免提'}”更像${cal.hand ? '免提' : '手持'}。请确认没有标错。` : '已按这一段调整，另一边是推出来的。两段都标上会更准。'],
+      ok: ['good', off ? `校准已生效。${off}，不参与判断。` : '校准已生效，四项都分得开。'],
+      close: ['warn', `校准没有生效，现在用的还是默认参考值。这两段分不开：${off}。请换两段差别明显的录音重新标记。`],
+      reversed: ['warn', `校准没有生效，现在用的还是默认参考值。两段多半标反了：${offText(['reversed'])}。`],
+    }[setup.state];
+    $('calMsg').className = 'calmsg ' + cls; $('calMsg').textContent = text;
+    $('swapCal').hidden = setup.state !== 'reversed';
+  }
+  function renderAll() { drawChart(); renderVerdict(); renderTable(); renderCal(); }
+
+  // ---------- 分析 ----------
+  function newAnalyzer(sr) {
+    return new SPK.Analyzer(sr, { model: setup.model, onWindow: w => st.windows.push(w) });
+  }
+  async function analyzeSamples(samples, sr, label, isDemo) {
+    st.windows = []; st.live = false; st.isDemo = !!isDemo; st.label = label;
+    const a = newAnalyzer(sr); st.analyzer = a;
+    const chunk = sr * 20, prog = $('prog'), bar = prog.querySelector('i');
+    prog.hidden = isDemo;
+    for (let i = 0; i < samples.length; i += chunk) {
+      a.push(samples.subarray(i, Math.min(samples.length, i + chunk)));
+      bar.style.width = (100 * Math.min(1, (i + chunk) / samples.length)) + '%';
+      if (!isDemo) await new Promise(r => setTimeout(r, 0));
+    }
+    st.summary = a.finish(); st.duration = samples.length / sr;
+    prog.hidden = true;
+    $('src').textContent = label;
+    renderAll();
+  }
+  // 校准变了：现在这段（录音文件和刚录的都一样）马上按新的参考值重新打分
+  function recalibrate(msg) {
+    saveCal(); useCal();
+    if (st.analyzer) st.summary = st.analyzer.rescore(setup.model);
+    setStatus(msg); renderAll();
+  }
+
+  $('file').addEventListener('change', async e => {
+    const f = e.target.files[0]; if (!f) return;
+    stopLive();
+    setStatus('正在解码 ' + f.name + ' …');
+    try {
+      const buf = await f.arrayBuffer();
+      let ctx; try { ctx = new (window.AudioContext || window.webkitAudioContext)({ sampleRate: 16000 }); } catch (_) { ctx = new (window.AudioContext || window.webkitAudioContext)(); }
+      const ab = await new Promise((res, rej) => { const p = ctx.decodeAudioData(buf, res, rej); if (p && p.catch) p.catch(rej); });
+      ctx.close && ctx.close();
+      const n = ab.length, x = new Float32Array(n);
+      for (let c = 0; c < ab.numberOfChannels; c++) { const d = ab.getChannelData(c); for (let i = 0; i < n; i++) x[i] += d[i] / ab.numberOfChannels; }
+      setStatus('正在分析 …');
+      await analyzeSamples(x, ab.sampleRate, '来源：' + f.name, false);
+      setStatus('分析完成。可以把这段标记为手持或免提来校准。');
+    } catch (err) {
+      setStatus('无法读取这个文件。浏览器可能不支持它的格式（例如 .amr），先用手机或转换工具转成 .mp3 / .wav / .m4a 再试。', true);
+    }
+    e.target.value = '';
+  });
+
+  // ---------- 实时 ----------
+  let live = null;
+  async function startLive(kind) {
+    stopLive();
+    let stream;
+    try {
+      if (kind === 'tab') {
+        if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) throw new Error('nodisplay');
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+        if (!stream.getAudioTracks().length) { stream.getTracks().forEach(t => t.stop()); setStatus('没有抓到声音。重新点一次，在弹窗里勾选「共享音频」。Mac 上没有这个选项的话，改选通话所在的标签页，或者更新 Chrome 和系统。', true); return; }
+      } else {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
+      }
+    } catch (err) {
+      const blocked = !window.isSecureContext || window.self !== window.top;
+      setStatus(blocked
+        ? '现在的打开方式用不了麦克风和电脑声音。请把 index.html 下载到电脑，用 Chrome 或 Edge 直接打开；放在网上的话，网址要以 https 开头。上传录音不受影响。'
+        : '没有拿到声音权限。请在浏览器地址栏左侧允许麦克风或屏幕共享后重试。', true);
+      return;
+    }
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const srcNode = ctx.createMediaStreamSource(new MediaStream(stream.getAudioTracks()));
+    const proc = ctx.createScriptProcessor(4096, 1, 1), mute = ctx.createGain(); mute.gain.value = 0;
+    srcNode.connect(proc); proc.connect(mute); mute.connect(ctx.destination);
+    st.windows = []; st.live = true; st.isDemo = false; st.summary = null; st.duration = 0;
+    const a = newAnalyzer(ctx.sampleRate); st.analyzer = a;
+    let pending = false;
+    proc.onaudioprocess = ev => {
+      a.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+      st.duration = a.time;
+      if (!pending) { pending = true; requestAnimationFrame(() => { pending = false; st.summary = a.summary(); renderAll(); }); }
+    };
+    let rec = null, chunks = [];
+    try { rec = new MediaRecorder(new MediaStream(stream.getAudioTracks())); rec.ondataavailable = e => e.data.size && chunks.push(e.data); rec.start(1000); } catch (_) { rec = null; }
+    stream.getTracks().forEach(t => t.addEventListener('ended', () => stopLive()));
+    live = { stream, ctx, proc, rec, chunks, kind };
+    $('src').textContent = kind === 'tab' ? '来源：电脑声音（实时）' : '来源：麦克风（实时）';
+    $(kind === 'tab' ? 'liveTab' : 'liveMic').classList.add('rec');
+    $('stop').hidden = false; $('saveRec').hidden = true;
+    setStatus('正在边录边分析。说话声累计 4 秒后开始出读数。');
+    renderAll();
+  }
+  function stopLive() {
+    if (!live) return;
+    const L = live; live = null;
+    L.proc.onaudioprocess = null;
+    try { L.stream.getTracks().forEach(t => t.stop()); } catch (_) {}
+    try { L.ctx.close(); } catch (_) {}
+    st.live = false;
+    if (st.analyzer) { st.summary = st.analyzer.finish(); }
+    $('liveTab').classList.remove('rec'); $('liveMic').classList.remove('rec'); $('stop').hidden = true;
+    if (L.rec && L.rec.state !== 'inactive') {
+      L.rec.onstop = () => { st.recBlob = new Blob(L.chunks, { type: L.rec.mimeType || 'audio/webm' }); $('saveRec').hidden = !st.recBlob.size; };
+      L.rec.stop();
+    }
+    setStatus('已停止。下面是整段的结果。');
+    renderAll();
+  }
+  $('liveTab').addEventListener('click', () => startLive('tab'));
+  $('liveMic').addEventListener('click', () => startLive('mic'));
+  $('stop').addEventListener('click', stopLive);
+  $('saveRec').addEventListener('click', () => {
+    if (!st.recBlob) return;
+    const a = document.createElement('a'); a.href = URL.createObjectURL(st.recBlob);
+    const d = new Date(), two = v => String(v).padStart(2, '0');
+    a.download = `通话录音-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}${two(d.getMinutes())}.${/mp4/.test(st.recBlob.type) ? 'm4a' : 'webm'}`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setStatus('录音已交给浏览器下载。没看到的话，看看浏览器有没有拦下来。');
+  });
+
+  // ---------- 校准 ----------
+  function mark(which) {
+    const s = st.summary; if (!s) return;
+    cal[which] = tidy({ ...s.feats, speechSec: s.speechSec });
+    recalibrate(which === 'hand' ? '已记为手持样本。' : '已记为免提样本。');
+  }
+  $('markHand').addEventListener('click', () => mark('hand'));
+  $('markSpk').addEventListener('click', () => mark('spk'));
+  $('swapCal').addEventListener('click', () => { cal = { hand: cal.spk, spk: cal.hand }; recalibrate('两段已对调。'); });
+  $('resetCal').addEventListener('click', () => { cal = { hand: null, spk: null }; recalibrate('已清除校准，恢复默认参考值。'); });
+
+  window.addEventListener('resize', drawChart);
+  try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', drawChart); } catch (_) {}
+
+  // 示例
+  const demo = SPK.synthDemo();
+  analyzeSamples(demo.samples, demo.sr, '来源：合成示例（不是真实通话）', true);
+})();
+</script>
+</body>
+</html>
